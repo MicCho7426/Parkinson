@@ -99,4 +99,3 @@ public final class CsvExporter {
         return '"' + value.replace("\"", "\"\"") + '"';
     }
 }
-

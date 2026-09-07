@@ -21,6 +21,12 @@ public record SensorSnapshot(
         Map<String, Double> channelValues
 ) {
 
+    public static final String DERIVED_ACCEL_MAGNITUDE = "Derived |Accel|";
+    public static final String DERIVED_GYRO_MAGNITUDE = "Derived |Gyro|";
+    public static final String DERIVED_SAMPLE_RATE = "Derived Sample rate";
+    public static final String DERIVED_PACKET_RECEPTION = "Derived Packet reception";
+    public static final String DERIVED_BATTERY_PERCENT = "Derived Battery";
+
     public SensorSnapshot {
         availableChannels = availableChannels == null ? Set.of() : Set.copyOf(availableChannels);
         channelValues = channelValues == null ? Map.of() : Map.copyOf(channelValues);
@@ -38,7 +44,16 @@ public record SensorSnapshot(
         if (channelName == null || channelName.isBlank()) {
             return null;
         }
-        return channelValues.get(channelName);
+        return switch (channelName.trim()) {
+            case DERIVED_ACCEL_MAGNITUDE -> finiteOrNull(accelMagnitude());
+            case DERIVED_GYRO_MAGNITUDE -> finiteOrNull(gyroMagnitude());
+            case DERIVED_SAMPLE_RATE -> finiteOrNull(sampleRateHz);
+            case DERIVED_PACKET_RECEPTION -> packetReceptionRateCurrent != null
+                    ? packetReceptionRateCurrent
+                    : packetReceptionRateTrial;
+            case DERIVED_BATTERY_PERCENT -> batteryPercent;
+            default -> channelValues.get(channelName);
+        };
     }
 
     public double accelMagnitude() {
@@ -54,5 +69,9 @@ public record SensorSnapshot(
             return Double.NaN;
         }
         return Math.sqrt((x * x) + (y * y) + (z * z));
+    }
+
+    private static Double finiteOrNull(double value) {
+        return Double.isFinite(value) ? value : null;
     }
 }

@@ -3,6 +3,7 @@ package org.example;
 import org.knowm.xchart.XChartPanel;
 import org.knowm.xchart.XYChart;
 import org.knowm.xchart.XYChartBuilder;
+import org.knowm.xchart.XYSeries;
 import org.knowm.xchart.style.Styler;
 
 import javax.swing.BorderFactory;
@@ -10,6 +11,7 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -23,6 +25,7 @@ import javax.swing.JSplitPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
+import javax.swing.JToggleButton;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingUtilities;
 import javax.swing.WindowConstants;
@@ -52,12 +55,17 @@ import java.util.concurrent.CompletableFuture;
 public final class ShimmerDesktopApp extends JFrame implements ShimmerController.Listener {
 
     private static final Locale LOCALE = Locale.US;
-    private static final int MAX_POINTS = 240;
-    private static final int MAX_DISPLAY_SNAPSHOTS = 2_000;
+    private static final int MAX_DISPLAY_SNAPSHOTS = 20_000;
     private static final String NONE_CHANNEL = "(none)";
     private static final String[] SERIES_KEYS = {"Line 1", "Line 2", "Line 3"};
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final DateTimeFormatter FILE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    private static final List<String> DERIVED_CHART_CHANNELS = List.of(
+            SensorSnapshot.DERIVED_ACCEL_MAGNITUDE,
+            SensorSnapshot.DERIVED_GYRO_MAGNITUDE,
+            SensorSnapshot.DERIVED_SAMPLE_RATE,
+            SensorSnapshot.DERIVED_PACKET_RECEPTION,
+            SensorSnapshot.DERIVED_BATTERY_PERCENT);
     private static final String[][] DEFAULT_CHANNEL_ALIASES = {
             {"Accel_WR_X", "Accel_LN_X", "Wide Range Accelerometer X", "Low Noise Accelerometer X", "Accelerometer X"},
             {"Accel_WR_Y", "Accel_LN_Y", "Wide Range Accelerometer Y", "Low Noise Accelerometer Y", "Accelerometer Y"},
@@ -79,6 +87,8 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private final JButton disconnectButton = new JButton("Disconnect");
     private final JButton exportCsvButton = new JButton("Export CSV");
     private final JButton openChartWindowButton = new JButton("Open chart window");
+    private final JButton applyPresetButton = new JButton("Apply preset");
+    private final JButton resetChartViewButton = new JButton("Reset view");
     private final JLabel statusValue = new JLabel("Disconnected");
 
     private final JLabel packetsValue = new JLabel("0");
@@ -94,6 +104,10 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private final JLabel batteryValue = new JLabel("—");
     private final JLabel packetReceptionValue = new JLabel("—");
     private final JLabel timestampValue = new JLabel("—");
+    private final JLabel sidebarPacketsValue = new JLabel("0");
+    private final JLabel sidebarSampleRateValue = new JLabel("—");
+    private final JLabel sidebarBatteryValue = new JLabel("—");
+    private final JLabel sidebarPacketReceptionValue = new JLabel("—");
 
     private final JSpinner accelThresholdSpinner = new JSpinner(new SpinnerNumberModel(15.0, 0.1, 200.0, 0.5));
     private final JSpinner gyroThresholdSpinner = new JSpinner(new SpinnerNumberModel(250.0, 1.0, 5000.0, 5.0));
@@ -106,12 +120,21 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private final DefaultListModel<String> channelsModel = new DefaultListModel<>();
 
     private final JComboBox<ChartLayoutMode> chartLayoutCombo = new JComboBox<>(ChartLayoutMode.values());
+    private final JComboBox<ChartTimeWindow> timeWindowCombo = new JComboBox<>(ChartTimeWindow.values());
+    private final JComboBox<ChartPreset> chartPresetCombo = new JComboBox<>(ChartPreset.values());
+    private final JToggleButton pauseChartsToggle = new JToggleButton("Pause charts");
     private final JComboBox<String> chart1Line1Combo = createChannelSelector();
     private final JComboBox<String> chart1Line2Combo = createChannelSelector();
     private final JComboBox<String> chart1Line3Combo = createChannelSelector();
     private final JComboBox<String> chart2Line1Combo = createChannelSelector();
     private final JComboBox<String> chart2Line2Combo = createChannelSelector();
     private final JComboBox<String> chart2Line3Combo = createChannelSelector();
+    private final JCheckBox chartAAutoRangeCheck = new JCheckBox("Auto Y range", true);
+    private final JSpinner chartAMinSpinner = new JSpinner(new SpinnerNumberModel(-20.0, -10_000.0, 10_000.0, 0.5));
+    private final JSpinner chartAMaxSpinner = new JSpinner(new SpinnerNumberModel(20.0, -10_000.0, 10_000.0, 0.5));
+    private final JCheckBox chartBAutoRangeCheck = new JCheckBox("Auto Y range", true);
+    private final JSpinner chartBMinSpinner = new JSpinner(new SpinnerNumberModel(-250.0, -10_000.0, 10_000.0, 1.0));
+    private final JSpinner chartBMaxSpinner = new JSpinner(new SpinnerNumberModel(250.0, -10_000.0, 10_000.0, 1.0));
     private final List<JComboBox<String>> chartSelectors = List.of(
             chart1Line1Combo,
             chart1Line2Combo,
@@ -120,8 +143,8 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
             chart2Line2Combo,
             chart2Line3Combo);
 
-    private final XYChart chartA = createChart("Chart A", "Sensor value");
-    private final XYChart chartB = createChart("Chart B", "Sensor value");
+    private final XYChart chartA = createChart("Chart A");
+    private final XYChart chartB = createChart("Chart B");
     private final XChartPanel<XYChart> chartAPanel = new XChartPanel<>(chartA);
     private final XChartPanel<XYChart> chartBPanel = new XChartPanel<>(chartB);
     private final List<XChartPanel<XYChart>> chartPanels = new ArrayList<>();
@@ -136,13 +159,14 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
             new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
 
     private volatile boolean updatingChannelSelectors;
+    private volatile boolean chartsPaused;
     private SensorSnapshot lastSnapshot;
     private ChartWindow chartWindow;
 
     public ShimmerDesktopApp() {
         super("Shimmer Monitor Desktop");
         setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        setMinimumSize(new Dimension(1500, 940));
+        setMinimumSize(new Dimension(1360, 860));
         setLocationRelativeTo(null);
 
         configureControls();
@@ -173,6 +197,10 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         logArea.setLineWrap(true);
         logArea.setWrapStyleWord(true);
         chartLayoutCombo.setSelectedItem(ChartLayoutMode.SIDE_BY_SIDE);
+        timeWindowCombo.setSelectedItem(ChartTimeWindow.LAST_15_SECONDS);
+        chartPresetCombo.setSelectedItem(ChartPreset.SHIMMER_DEFAULT);
+        pauseChartsToggle.setFocusPainted(false);
+        updateRangeControlsEnabledState();
     }
 
     private JPanel buildContent() {
@@ -218,16 +246,22 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private JPanel buildDashboardTab() {
         JPanel dashboard = new JPanel(new BorderLayout(12, 12));
 
-        JPanel chartArea = new JPanel(new BorderLayout(8, 8));
-        chartArea.add(buildChartToolbar(), BorderLayout.NORTH);
-        chartArea.add(chartsViewport, BorderLayout.CENTER);
+        JPanel chartArea = buildChartWorkspace();
 
         JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, chartArea, buildBottomSection());
-        splitPane.setResizeWeight(0.76);
+        splitPane.setResizeWeight(0.55);
         splitPane.setOneTouchExpandable(true);
         splitPane.setContinuousLayout(true);
         dashboard.add(splitPane, BorderLayout.CENTER);
         return dashboard;
+    }
+
+    private JPanel buildChartWorkspace() {
+        JPanel panel = new JPanel(new BorderLayout(12, 12));
+        panel.add(buildChartToolbar(), BorderLayout.NORTH);
+        panel.add(chartsViewport, BorderLayout.CENTER);
+        panel.add(buildChartSidebar(), BorderLayout.EAST);
+        return panel;
     }
 
     private JPanel buildChartToolbar() {
@@ -238,10 +272,121 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         panel.add(new JLabel("Chart layout:"));
         panel.add(chartLayoutCombo);
         panel.add(Box.createHorizontalStrut(10));
+        panel.add(new JLabel("Time window:"));
+        panel.add(timeWindowCombo);
+        panel.add(Box.createHorizontalStrut(10));
+        panel.add(pauseChartsToggle);
+        panel.add(resetChartViewButton);
+        panel.add(Box.createHorizontalStrut(10));
         panel.add(openChartWindowButton);
         panel.add(Box.createHorizontalStrut(10));
-        panel.add(new JLabel("Use 'Chart setup' below to choose channels for each line."));
+        panel.add(new JLabel("Use the right sidebar tabs for presets, ranges and compact session info."));
         return panel;
+    }
+
+    private JPanel buildChartSidebar() {
+        JPanel panel = new JPanel(new BorderLayout(0, 12));
+        panel.setPreferredSize(new Dimension(360, 0));
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createTitledBorder("Chart sidebar"),
+                BorderFactory.createEmptyBorder(8, 8, 8, 8)));
+
+        panel.add(buildCompactLiveSummaryPanel(), BorderLayout.NORTH);
+        panel.add(buildSidebarTabs(), BorderLayout.CENTER);
+        return panel;
+    }
+
+    private JPanel buildCompactLiveSummaryPanel() {
+        JPanel panel = new JPanel(new GridLayout(0, 2, 8, 8));
+        panel.setBorder(BorderFactory.createTitledBorder("Session quick status"));
+        panel.add(compactMetricLabel("Packets"));
+        panel.add(compactMetricValue(sidebarPacketsValue));
+        panel.add(compactMetricLabel("Hz"));
+        panel.add(compactMetricValue(sidebarSampleRateValue));
+        panel.add(compactMetricLabel("Battery"));
+        panel.add(compactMetricValue(sidebarBatteryValue));
+        panel.add(compactMetricLabel("Reception"));
+        panel.add(compactMetricValue(sidebarPacketReceptionValue));
+        return panel;
+    }
+
+    private JTabbedPane buildSidebarTabs() {
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("Quick", wrapSidebarContent(buildQuickActionGroup()));
+        tabs.addTab("Chart A", wrapSidebarContent(buildSingleRangePanel(
+                "Chart A",
+                "Use auto range for fast browsing or lock Y range for stable comparisons.",
+                chartAAutoRangeCheck,
+                chartAMinSpinner,
+                chartAMaxSpinner)));
+        tabs.addTab("Chart B", wrapSidebarContent(buildSingleRangePanel(
+                "Chart B",
+                "This tab gives full access to the second chart range even on smaller screens.",
+                chartBAutoRangeCheck,
+                chartBMinSpinner,
+                chartBMaxSpinner)));
+        tabs.addTab("Help", wrapSidebarContent(buildChartHelpPanel()));
+        return tabs;
+    }
+
+    private JPanel buildQuickActionGroup() {
+        JPanel panel = new JPanel(new GridLayout(0, 1, 8, 8));
+        panel.setBorder(BorderFactory.createTitledBorder("Live view"));
+
+        JPanel presetRow = new JPanel(new BorderLayout(8, 6));
+        presetRow.add(chartPresetCombo, BorderLayout.CENTER);
+        presetRow.add(applyPresetButton, BorderLayout.EAST);
+
+        panel.add(new JLabel("Preset channels:"));
+        panel.add(presetRow);
+        panel.add(new JLabel("Tip: use 5-15 s for live work, 30-60 s for calmer overview."));
+        panel.add(new JLabel("Need exact scale? Open the Chart A / Chart B tabs in the right sidebar."));
+        return panel;
+    }
+
+    private JPanel buildSingleRangePanel(String title, String description, JCheckBox autoRangeCheck, JSpinner minSpinner, JSpinner maxSpinner) {
+        JPanel wrapper = new JPanel(new BorderLayout(0, 10));
+        JLabel descriptionLabel = new JLabel("<html><body style='width:270px'>" + description + "</body></html>");
+        descriptionLabel.setForeground(new Color(85, 85, 85));
+        wrapper.add(descriptionLabel, BorderLayout.NORTH);
+
+        JPanel panel = new JPanel(new GridLayout(0, 2, 8, 8));
+        panel.setBorder(BorderFactory.createTitledBorder(title));
+        panel.add(autoRangeCheck);
+        panel.add(new JLabel(""));
+        panel.add(new JLabel("Y min:"));
+        panel.add(minSpinner);
+        panel.add(new JLabel("Y max:"));
+        panel.add(maxSpinner);
+        wrapper.add(panel, BorderLayout.CENTER);
+        return wrapper;
+    }
+
+    private JPanel buildChartHelpPanel() {
+        JPanel panel = new JPanel(new BorderLayout());
+        JLabel note = new JLabel("<html><body style='width:270px'>Derived channels are available in selectors: <b>|Accel|</b>, <b>|Gyro|</b>, sample rate, packet reception and battery.<br><br>Use manual Y range when comparing channels with different amplitude. If you want a cleaner workspace, keep only one chart in focus and move detailed channel selection to the <b>Chart setup</b> tab below.</body></html>");
+        note.setForeground(new Color(85, 85, 85));
+        panel.add(note, BorderLayout.NORTH);
+        return panel;
+    }
+
+    private JScrollPane wrapSidebarContent(JPanel content) {
+        JScrollPane scrollPane = new JScrollPane(content);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scrollPane.getVerticalScrollBar().setUnitIncrement(14);
+        return scrollPane;
+    }
+
+    private JLabel compactMetricLabel(String text) {
+        JLabel label = new JLabel(text + ":");
+        label.setForeground(new Color(80, 80, 80));
+        return label;
+    }
+
+    private JLabel compactMetricValue(JLabel source) {
+        source.setFont(source.getFont().deriveFont(Font.BOLD, 13f));
+        return source;
     }
 
     private JPanel buildChartCard(String title, XChartPanel<XYChart> chartPanel) {
@@ -266,14 +411,17 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         wrapper.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
         JPanel topBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        topBar.add(new JLabel("Choose the chart layout from the toolbar above the charts."));
+        topBar.add(new JLabel("Choose channels here, then tune time window and Y ranges in the quick panel next to the charts."));
 
-        JPanel selectorGrid = new JPanel(new GridLayout(1, 2, 12, 12));
+        JPanel selectorGrid = new JPanel(new GridLayout(0, 1, 12, 12));
         selectorGrid.add(buildChartSelectorGroup("Chart A channels", chart1Line1Combo, chart1Line2Combo, chart1Line3Combo));
         selectorGrid.add(buildChartSelectorGroup("Chart B channels", chart2Line1Combo, chart2Line2Combo, chart2Line3Combo));
 
         wrapper.add(topBar, BorderLayout.NORTH);
-        wrapper.add(selectorGrid, BorderLayout.CENTER);
+        JScrollPane scrollPane = new JScrollPane(selectorGrid);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.getVerticalScrollBar().setUnitIncrement(14);
+        wrapper.add(scrollPane, BorderLayout.CENTER);
         return wrapper;
     }
 
@@ -290,7 +438,7 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     }
 
     private JPanel buildMetricsPanel() {
-        JPanel panel = new JPanel(new GridLayout(0, 4, 12, 8));
+        JPanel panel = new JPanel(new GridLayout(0, 2, 12, 8));
         panel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
         addMetric(panel, "Packets", packetsValue);
@@ -310,8 +458,12 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
 
         addMetric(panel, "Sensor timestamp", timestampValue);
 
+        JScrollPane scrollPane = new JScrollPane(panel);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.getVerticalScrollBar().setUnitIncrement(14);
+
         JPanel wrapper = new JPanel(new BorderLayout());
-        wrapper.add(panel, BorderLayout.NORTH);
+        wrapper.add(scrollPane, BorderLayout.CENTER);
         return wrapper;
     }
 
@@ -400,7 +552,11 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         refreshPortsButton.addActionListener(e -> refreshDetectedPorts(true));
         exportCsvButton.addActionListener(e -> exportCsv());
         openChartWindowButton.addActionListener(e -> openChartWindow());
+        applyPresetButton.addActionListener(e -> applySelectedPreset());
+        resetChartViewButton.addActionListener(e -> resetChartView());
         chartLayoutCombo.addActionListener(e -> rebuildChartLayout());
+        timeWindowCombo.addActionListener(e -> rebuildChartsFromDisplaySnapshots());
+        pauseChartsToggle.addActionListener(e -> toggleChartPause());
 
         ChangeListener thresholdListener = e -> refreshWarnings(lastSnapshot);
         accelThresholdSpinner.addChangeListener(thresholdListener);
@@ -408,6 +564,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         batteryThresholdSpinner.addChangeListener(thresholdListener);
         receptionThresholdSpinner.addChangeListener(thresholdListener);
         sampleRateThresholdSpinner.addChangeListener(thresholdListener);
+
+        registerRangeListeners(chartAAutoRangeCheck, chartAMinSpinner, chartAMaxSpinner);
+        registerRangeListeners(chartBAutoRangeCheck, chartBMinSpinner, chartBMaxSpinner);
 
         for (JComboBox<String> selector : chartSelectors) {
             selector.addActionListener(e -> {
@@ -461,7 +620,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private void updateDashboard(SensorSnapshot snapshot) {
         lastSnapshot = snapshot;
         packetsValue.setText(Long.toString(snapshot.packetCount()));
+        sidebarPacketsValue.setText(Long.toString(snapshot.packetCount()));
         sampleRateValue.setText(formatValue(snapshot.sampleRateHz(), "Hz"));
+        sidebarSampleRateValue.setText(formatValue(snapshot.sampleRateHz(), "Hz"));
         accelXValue.setText(formatValue(snapshot.accelX(), "m/s²"));
         accelYValue.setText(formatValue(snapshot.accelY(), "m/s²"));
         accelZValue.setText(formatValue(snapshot.accelZ(), "m/s²"));
@@ -471,11 +632,13 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         gyroZValue.setText(formatValue(snapshot.gyroZ(), "deg/s"));
         gyroMagnitudeValue.setText(formatValue(snapshot.gyroMagnitude(), "deg/s"));
         batteryValue.setText(formatValue(snapshot.batteryPercent(), "%"));
+        sidebarBatteryValue.setText(formatValue(snapshot.batteryPercent(), "%"));
 
         Double reception = snapshot.packetReceptionRateCurrent() != null
                 ? snapshot.packetReceptionRateCurrent()
                 : snapshot.packetReceptionRateTrial();
         packetReceptionValue.setText(formatValue(reception, "%"));
+        sidebarPacketReceptionValue.setText(formatValue(reception, "%"));
         timestampValue.setText(formatValue(snapshot.sensorTimestampMs(), "ms"));
 
         displaySnapshots.add(snapshot);
@@ -483,45 +646,31 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
             displaySnapshots.remove(0);
         }
 
-        appendChartPoint(snapshot);
+        if (!chartsPaused) {
+            rebuildChartsFromDisplaySnapshots();
+        }
         refreshWarnings(snapshot);
         exportCsvButton.setEnabled(true);
-    }
-
-    private void appendChartPoint(SensorSnapshot snapshot) {
-        timeData.add(snapshot.timeSeconds());
-        for (int i = 0; i < chartSelectors.size(); i++) {
-            chartSeriesData.get(i).add(valueOrNaN(snapshot.channelValue(selectedChannel(chartSelectors.get(i)))));
-        }
-        trimSeriesIfNeeded();
-        refreshChartSeries();
     }
 
     private void rebuildChartsFromDisplaySnapshots() {
         timeData.clear();
         chartSeriesData.forEach(List::clear);
 
-        if (displaySnapshots.isEmpty()) {
+        List<SensorSnapshot> visibleSnapshots = visibleSnapshots();
+        if (visibleSnapshots.isEmpty()) {
             seedCharts();
             return;
         }
 
-        for (SensorSnapshot snapshot : displaySnapshots) {
+        for (SensorSnapshot snapshot : visibleSnapshots) {
             timeData.add(snapshot.timeSeconds());
             for (int i = 0; i < chartSelectors.size(); i++) {
                 chartSeriesData.get(i).add(valueOrNaN(snapshot.channelValue(selectedChannel(chartSelectors.get(i)))));
             }
         }
 
-        trimSeriesIfNeeded();
         refreshChartSeries();
-    }
-
-    private void trimSeriesIfNeeded() {
-        while (timeData.size() > MAX_POINTS) {
-            timeData.remove(0);
-            chartSeriesData.forEach(series -> series.remove(0));
-        }
     }
 
     private void refreshChartSeries() {
@@ -531,7 +680,134 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         chartB.updateXYSeries(SERIES_KEYS[0], timeData, chartSeriesData.get(3), null);
         chartB.updateXYSeries(SERIES_KEYS[1], timeData, chartSeriesData.get(4), null);
         chartB.updateXYSeries(SERIES_KEYS[2], timeData, chartSeriesData.get(5), null);
+        updateChartLegend(chartA, 0);
+        updateChartLegend(chartB, 3);
+        applyChartPresentation(chartA, "Chart A", 0, chartAAutoRangeCheck, chartAMinSpinner, chartAMaxSpinner);
+        applyChartPresentation(chartB, "Chart B", 3, chartBAutoRangeCheck, chartBMinSpinner, chartBMaxSpinner);
         repaintAllChartPanels();
+    }
+
+    private void updateChartLegend(XYChart chart, int seriesOffset) {
+        for (int localIndex = 0; localIndex < SERIES_KEYS.length; localIndex++) {
+            XYSeries series = chart.getSeriesMap().get(SERIES_KEYS[localIndex]);
+            if (series == null) {
+                continue;
+            }
+
+            String channel = selectedChannel(chartSelectors.get(seriesOffset + localIndex));
+            boolean active = channel != null;
+            series.setEnabled(active);
+            series.setShowInLegend(active);
+            series.setLabel(active ? ChartChannelMetadata.legendLabel(channel) : "");
+        }
+    }
+
+    private List<SensorSnapshot> visibleSnapshots() {
+        if (displaySnapshots.isEmpty()) {
+            return List.of();
+        }
+
+        ChartTimeWindow selectedWindow = (ChartTimeWindow) timeWindowCombo.getSelectedItem();
+        if (selectedWindow == null || selectedWindow.isFullSession()) {
+            return List.copyOf(displaySnapshots);
+        }
+
+        double latestTime = displaySnapshots.get(displaySnapshots.size() - 1).timeSeconds();
+        double cutoff = Math.max(0.0, latestTime - selectedWindow.windowSeconds());
+        List<SensorSnapshot> visible = new ArrayList<>();
+        for (SensorSnapshot snapshot : displaySnapshots) {
+            if (snapshot.timeSeconds() >= cutoff) {
+                visible.add(snapshot);
+            }
+        }
+        return visible.isEmpty() ? List.of(displaySnapshots.get(displaySnapshots.size() - 1)) : visible;
+    }
+
+    private void applyChartPresentation(XYChart chart, String baseTitle, int seriesOffset, JCheckBox autoRangeCheck, JSpinner minSpinner, JSpinner maxSpinner) {
+        chart.setTitle(buildChartTitle(baseTitle, seriesOffset));
+        chart.setYAxisTitle(buildYAxisTitle(seriesOffset));
+        applyXAxisRange(chart);
+
+        double[] yRange = autoRangeCheck.isSelected()
+                ? calculateAutoYRange(seriesOffset)
+                : normalizedManualYRange(minSpinner, maxSpinner);
+        chart.getStyler().setYAxisMin(yRange[0]);
+        chart.getStyler().setYAxisMax(yRange[1]);
+    }
+
+    private void applyXAxisRange(XYChart chart) {
+        if (timeData.isEmpty()) {
+            chart.getStyler().setXAxisMin(0.0);
+            chart.getStyler().setXAxisMax(1.0);
+            return;
+        }
+
+        double min = timeData.get(0);
+        double max = timeData.get(timeData.size() - 1);
+        if (max <= min) {
+            max = min + 1.0;
+        }
+        chart.getStyler().setXAxisMin(min);
+        chart.getStyler().setXAxisMax(max);
+    }
+
+    private double[] calculateAutoYRange(int seriesOffset) {
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+
+        for (int i = seriesOffset; i < seriesOffset + 3; i++) {
+            for (double value : chartSeriesData.get(i)) {
+                if (Double.isFinite(value)) {
+                    min = Math.min(min, value);
+                    max = Math.max(max, value);
+                }
+            }
+        }
+
+        if (!Double.isFinite(min) || !Double.isFinite(max)) {
+            return new double[]{-1.0, 1.0};
+        }
+        if (min == max) {
+            double padding = Math.max(1.0, Math.abs(min) * 0.15);
+            return new double[]{min - padding, max + padding};
+        }
+
+        double padding = Math.max(0.1, (max - min) * 0.12);
+        return new double[]{min - padding, max + padding};
+    }
+
+    private double[] normalizedManualYRange(JSpinner minSpinner, JSpinner maxSpinner) {
+        double min = ((Number) minSpinner.getValue()).doubleValue();
+        double max = ((Number) maxSpinner.getValue()).doubleValue();
+        if (min >= max) {
+            max = min + 1.0;
+            maxSpinner.setValue(max);
+        }
+        return new double[]{min, max};
+    }
+
+    private String buildChartTitle(String baseTitle, int seriesOffset) {
+        List<String> selectedNames = new ArrayList<>();
+        for (int i = seriesOffset; i < seriesOffset + 3; i++) {
+            String channel = selectedChannel(chartSelectors.get(i));
+            if (channel != null) {
+                selectedNames.add(ChartChannelMetadata.legendLabel(channel));
+            }
+        }
+        return selectedNames.isEmpty()
+                ? baseTitle + " — no channels selected"
+                : baseTitle + " — " + String.join(" | ", selectedNames);
+    }
+
+    private String buildYAxisTitle(int seriesOffset) {
+        List<String> channels = new ArrayList<>();
+        for (int i = seriesOffset; i < seriesOffset + SERIES_KEYS.length; i++) {
+            String channel = selectedChannel(chartSelectors.get(i));
+            if (channel != null) {
+                channels.add(channel);
+            }
+        }
+        return ChartChannelMetadata.axisTitle(channels);
     }
 
     private void repaintAllChartPanels() {
@@ -573,7 +849,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private void resetSessionData() {
         lastSnapshot = null;
         packetsValue.setText("0");
+        sidebarPacketsValue.setText("0");
         sampleRateValue.setText("—");
+        sidebarSampleRateValue.setText("—");
         accelXValue.setText("—");
         accelYValue.setText("—");
         accelZValue.setText("—");
@@ -583,7 +861,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         gyroZValue.setText("—");
         gyroMagnitudeValue.setText("—");
         batteryValue.setText("—");
+        sidebarBatteryValue.setText("—");
         packetReceptionValue.setText("—");
+        sidebarPacketReceptionValue.setText("—");
         timestampValue.setText("—");
         channelsModel.clear();
         displaySnapshots.clear();
@@ -593,6 +873,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         chartSeriesData.forEach(List::clear);
         updateChannelSelectors(Set.of());
         seedCharts();
+        chartsPaused = false;
+        pauseChartsToggle.setSelected(false);
+        pauseChartsToggle.setText("Pause charts");
         refreshWarnings(null);
     }
 
@@ -668,16 +951,21 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
             JComboBox<String> selector = chartSelectors.get(i);
             selector.removeAllItems();
             selector.addItem(NONE_CHANNEL);
+            DERIVED_CHART_CHANNELS.forEach(selector::addItem);
             sortedChannels.forEach(selector::addItem);
 
             String targetSelection = previousSelections.get(i);
-            if (targetSelection == null || !channels.contains(targetSelection)) {
+            if (!isAvailableChartChannel(channels, targetSelection)) {
                 targetSelection = defaultChannelForIndex(channels, i);
             }
             selector.setSelectedItem(targetSelection == null ? NONE_CHANNEL : targetSelection);
         }
         updatingChannelSelectors = false;
         rebuildChartsFromDisplaySnapshots();
+    }
+
+    private boolean isAvailableChartChannel(Set<String> channels, String targetSelection) {
+        return targetSelection != null && (DERIVED_CHART_CHANNELS.contains(targetSelection) || channels.contains(targetSelection));
     }
 
     private String defaultChannelForIndex(Set<String> channels, int selectorIndex) {
@@ -688,6 +976,106 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
                 .filter(channels::contains)
                 .findFirst()
                 .orElse(NONE_CHANNEL);
+    }
+
+    private void applySelectedPreset() {
+        ChartPreset preset = (ChartPreset) chartPresetCombo.getSelectedItem();
+        if (preset == null) {
+            return;
+        }
+
+        switch (preset) {
+            case SHIMMER_DEFAULT -> applyDefaultMotionPreset();
+            case MAGNITUDES -> applyPresetSelections(
+                    SensorSnapshot.DERIVED_ACCEL_MAGNITUDE,
+                    defaultChannelForIndex(currentChannels(), 0),
+                    defaultChannelForIndex(currentChannels(), 1),
+                    SensorSnapshot.DERIVED_GYRO_MAGNITUDE,
+                    defaultChannelForIndex(currentChannels(), 3),
+                    defaultChannelForIndex(currentChannels(), 4));
+            case QUALITY -> applyPresetSelections(
+                    SensorSnapshot.DERIVED_PACKET_RECEPTION,
+                    SensorSnapshot.DERIVED_SAMPLE_RATE,
+                    SensorSnapshot.DERIVED_BATTERY_PERCENT,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL);
+            case CLEAR -> applyPresetSelections(
+                    NONE_CHANNEL,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL,
+                    NONE_CHANNEL);
+        }
+    }
+
+    private void applyDefaultMotionPreset() {
+        Set<String> channels = currentChannels();
+        applyPresetSelections(
+                defaultChannelForIndex(channels, 0),
+                defaultChannelForIndex(channels, 1),
+                defaultChannelForIndex(channels, 2),
+                defaultChannelForIndex(channels, 3),
+                defaultChannelForIndex(channels, 4),
+                defaultChannelForIndex(channels, 5));
+    }
+
+    private void applyPresetSelections(String... selections) {
+        updatingChannelSelectors = true;
+        for (int i = 0; i < chartSelectors.size() && i < selections.length; i++) {
+            String selection = selections[i];
+            chartSelectors.get(i).setSelectedItem(selection == null ? NONE_CHANNEL : selection);
+        }
+        updatingChannelSelectors = false;
+        rebuildChartsFromDisplaySnapshots();
+    }
+
+    private Set<String> currentChannels() {
+        Set<String> channels = new TreeSet<>();
+        for (int i = 0; i < channelsModel.size(); i++) {
+            channels.add(channelsModel.get(i));
+        }
+        return channels;
+    }
+
+    private void toggleChartPause() {
+        chartsPaused = pauseChartsToggle.isSelected();
+        pauseChartsToggle.setText(chartsPaused ? "Resume charts" : "Pause charts");
+        if (!chartsPaused) {
+            rebuildChartsFromDisplaySnapshots();
+        }
+    }
+
+    private void resetChartView() {
+        timeWindowCombo.setSelectedItem(ChartTimeWindow.LAST_15_SECONDS);
+        chartAAutoRangeCheck.setSelected(true);
+        chartBAutoRangeCheck.setSelected(true);
+        updateRangeControlsEnabledState();
+        if (chartsPaused) {
+            chartsPaused = false;
+            pauseChartsToggle.setSelected(false);
+            pauseChartsToggle.setText("Pause charts");
+        }
+        rebuildChartsFromDisplaySnapshots();
+    }
+
+    private void registerRangeListeners(JCheckBox autoRangeCheck, JSpinner minSpinner, JSpinner maxSpinner) {
+        autoRangeCheck.addActionListener(e -> {
+            updateRangeControlsEnabledState();
+            refreshChartSeries();
+        });
+
+        ChangeListener listener = e -> refreshChartSeries();
+        minSpinner.addChangeListener(listener);
+        maxSpinner.addChangeListener(listener);
+    }
+
+    private void updateRangeControlsEnabledState() {
+        chartAMinSpinner.setEnabled(!chartAAutoRangeCheck.isSelected());
+        chartAMaxSpinner.setEnabled(!chartAAutoRangeCheck.isSelected());
+        chartBMinSpinner.setEnabled(!chartBAutoRangeCheck.isSelected());
+        chartBMaxSpinner.setEnabled(!chartBAutoRangeCheck.isSelected());
     }
 
     private void exportCsv() {
@@ -741,13 +1129,13 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         logArea.setCaretPosition(logArea.getDocument().getLength());
     }
 
-    private XYChart createChart(String title, String yAxisTitle) {
+    private XYChart createChart(String title) {
         XYChart chart = new XYChartBuilder()
                 .width(640)
                 .height(320)
                 .title(title)
                 .xAxisTitle("Time [s]")
-                .yAxisTitle(yAxisTitle)
+                .yAxisTitle("Sensor value")
                 .build();
 
         chart.getStyler().setLegendPosition(Styler.LegendPosition.InsideNE);
@@ -755,6 +1143,9 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         chart.getStyler().setPlotGridLinesVisible(true);
         chart.getStyler().setChartBackgroundColor(Color.WHITE);
         chart.getStyler().setXAxisMin(0.0);
+        chart.getStyler().setXAxisMax(15.0);
+        chart.getStyler().setYAxisMin(-1.0);
+        chart.getStyler().setYAxisMax(1.0);
 
         chart.addSeries(SERIES_KEYS[0], List.of(0.0), List.of(0.0));
         chart.addSeries(SERIES_KEYS[1], List.of(0.0), List.of(0.0));
@@ -843,6 +1234,53 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         private final String label;
 
         ChartLayoutMode(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private enum ChartTimeWindow {
+        LAST_5_SECONDS("Last 5 s", 5.0),
+        LAST_15_SECONDS("Last 15 s", 15.0),
+        LAST_30_SECONDS("Last 30 s", 30.0),
+        LAST_60_SECONDS("Last 60 s", 60.0),
+        FULL_SESSION("Full session", null);
+
+        private final String label;
+        private final Double windowSeconds;
+
+        ChartTimeWindow(String label, Double windowSeconds) {
+            this.label = label;
+            this.windowSeconds = windowSeconds;
+        }
+
+        private boolean isFullSession() {
+            return windowSeconds == null;
+        }
+
+        private double windowSeconds() {
+            return windowSeconds == null ? 0.0 : windowSeconds;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    private enum ChartPreset {
+        SHIMMER_DEFAULT("Shimmer default"),
+        MAGNITUDES("Magnitudes"),
+        QUALITY("Signal quality"),
+        CLEAR("Clear charts");
+
+        private final String label;
+
+        ChartPreset(String label) {
             this.label = label;
         }
 
