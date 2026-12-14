@@ -51,7 +51,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.DoubleConsumer;
 
+/** Main Swing dashboard for device control, live data, charts, and session export. */
 public final class ShimmerDesktopApp extends JFrame implements ShimmerController.Listener {
 
     private static final Locale LOCALE = Locale.US;
@@ -86,6 +88,10 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     private final JButton stopButton = new JButton("Stop streaming");
     private final JButton disconnectButton = new JButton("Disconnect");
     private final JButton exportCsvButton = new JButton("Export CSV");
+    private final JButton openMeasurementWindowButton = new JButton("Take measurements");
+    private final JComboBox<String> samplingRateCombo = new JComboBox<>(new String[]{"10.24", "51.2", "128", "256", "512", "1024"});
+    private final DoubleConsumer samplingRateListener = rate -> SwingUtilities.invokeLater(
+            () -> samplingRateCombo.setSelectedItem(formatSamplingRate(rate)));
     private final JButton openChartWindowButton = new JButton("Open chart window");
     private final JButton applyPresetButton = new JButton("Apply preset");
     private final JButton resetChartViewButton = new JButton("Reset view");
@@ -160,9 +166,13 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
 
     private volatile boolean updatingChannelSelectors;
     private volatile boolean chartsPaused;
+    private ShimmerController.ConnectionStatus lastConnectionStatus = ShimmerController.ConnectionStatus.DISCONNECTED;
+    private String lastConnectionMessage = "Disconnected";
     private SensorSnapshot lastSnapshot;
     private ChartWindow chartWindow;
+    private MeasurementWindow measurementWindow;
 
+    /** Builds the dashboard and registers it as the Shimmer controller's UI listener. */
     public ShimmerDesktopApp() {
         super("Shimmer Monitor Desktop");
         setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
@@ -199,6 +209,7 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         chartLayoutCombo.setSelectedItem(ChartLayoutMode.SIDE_BY_SIDE);
         timeWindowCombo.setSelectedItem(ChartTimeWindow.LAST_15_SECONDS);
         chartPresetCombo.setSelectedItem(ChartPreset.SHIMMER_DEFAULT);
+        samplingRateCombo.setSelectedItem("256");
         pauseChartsToggle.setFocusPainted(false);
         updateRangeControlsEnabledState();
     }
@@ -234,12 +245,18 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         rowTwo.add(stopButton);
         rowTwo.add(disconnectButton);
         rowTwo.add(exportCsvButton);
+        rowTwo.add(openMeasurementWindowButton);
         rowTwo.add(Box.createHorizontalStrut(12));
         rowTwo.add(new JLabel("Status:"));
         rowTwo.add(statusValue);
 
+        JPanel samplingRatePanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        samplingRatePanel.add(new JLabel("Sampling rate (Hz):"));
+        samplingRatePanel.add(samplingRateCombo);
+
         panel.add(rowOne, BorderLayout.NORTH);
         panel.add(rowTwo, BorderLayout.CENTER);
+        panel.add(samplingRatePanel, BorderLayout.EAST);
         return panel;
     }
 
@@ -551,6 +568,14 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         disconnectButton.addActionListener(e -> controller.disconnect());
         refreshPortsButton.addActionListener(e -> refreshDetectedPorts(true));
         exportCsvButton.addActionListener(e -> exportCsv());
+        openMeasurementWindowButton.addActionListener(e -> openMeasurementWindow());
+        samplingRateCombo.addActionListener(event -> {
+            Object selected = samplingRateCombo.getSelectedItem();
+            if (selected != null) {
+                controller.setSamplingRateHz(Double.parseDouble(selected.toString()));
+            }
+        });
+        controller.addSamplingRateListener(samplingRateListener);
         openChartWindowButton.addActionListener(e -> openChartWindow());
         applyPresetButton.addActionListener(e -> applySelectedPreset());
         resetChartViewButton.addActionListener(e -> resetChartView());
@@ -579,6 +604,7 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
+                controller.removeSamplingRateListener(samplingRateListener);
                 controller.shutdown();
             }
         });
@@ -587,6 +613,8 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
     @Override
     public void onConnectionStateChanged(ShimmerController.ConnectionStatus status, String message) {
         SwingUtilities.invokeLater(() -> {
+            lastConnectionStatus = status;
+            lastConnectionMessage = message;
             statusValue.setText(message);
             statusValue.setForeground(colorForStatus(status));
             updateButtons(status);
@@ -902,6 +930,12 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         startButton.setEnabled(status == ShimmerController.ConnectionStatus.READY);
         stopButton.setEnabled(status == ShimmerController.ConnectionStatus.STREAMING);
         disconnectButton.setEnabled(status != ShimmerController.ConnectionStatus.DISCONNECTED);
+        samplingRateCombo.setEnabled(status != ShimmerController.ConnectionStatus.CONNECTING
+                && status != ShimmerController.ConnectionStatus.STREAMING);
+    }
+
+    private String formatSamplingRate(double rate) {
+        return rate == Math.rint(rate) ? Long.toString((long) rate) : Double.toString(rate);
     }
 
     private void refreshDetectedPorts(boolean logResult) {
@@ -1123,6 +1157,16 @@ public final class ShimmerDesktopApp extends JFrame implements ShimmerController
         chartWindow.toFront();
         chartWindow.requestFocus();
     }
+
+    private void openMeasurementWindow() {
+        if (measurementWindow == null || !measurementWindow.isDisplayable()) {
+            measurementWindow = new MeasurementWindow(controller, () -> measurementWindow = null);
+        }
+        measurementWindow.setVisible(true);
+        measurementWindow.toFront();
+        measurementWindow.requestFocus();
+    }
+
 
     private void appendLog(String message) {
         logArea.append("[" + LocalTime.now().format(TIME_FORMATTER) + "] " + message + System.lineSeparator());

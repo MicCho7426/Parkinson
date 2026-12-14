@@ -3,6 +3,7 @@ package org.example;
 import java.util.Map;
 import java.util.Set;
 
+/** Immutable normalized view of one received sensor packet and its available channel values. */
 public record SensorSnapshot(
         double timeSeconds,
         long packetCount,
@@ -40,6 +41,11 @@ public record SensorSnapshot(
         return gyroX != null && gyroY != null && gyroZ != null;
     }
 
+    /**
+     * Looks up a raw or derived channel by name.
+     *
+     * @return the channel value, or {@code null} when the name is unknown or its value is absent
+     */
     public Double channelValue(String channelName) {
         if (channelName == null || channelName.isBlank()) {
             return null;

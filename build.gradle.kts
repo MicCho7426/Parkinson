@@ -27,6 +27,7 @@ dependencies {
     implementation("com.shimmerresearch:shimmerdriverpc:0.11.7_beta")
     implementation("com.shimmerresearch:shimmerdriver:0.11.7_beta")
     implementation("org.knowm.xchart:xchart:3.8.8")
+    implementation("org.apache.pdfbox:pdfbox:3.0.3")
 
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")

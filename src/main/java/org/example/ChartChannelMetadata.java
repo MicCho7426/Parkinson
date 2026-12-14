@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+/** Maps Shimmer channel aliases to readable chart labels, channel families, and units. */
 final class ChartChannelMetadata {
 
     private static final Map<String, String> DISPLAY_NAMES = Map.ofEntries(
@@ -52,6 +53,7 @@ final class ChartChannelMetadata {
     private ChartChannelMetadata() {
     }
 
+    /** Returns a concise display label, falling back to a prettified channel name. */
     static String displayName(String channelName) {
         if (channelName == null || channelName.isBlank()) {
             return "No channel";
@@ -70,6 +72,7 @@ final class ChartChannelMetadata {
         return unit == null ? displayName : displayName + " [" + unit + "]";
     }
 
+    /** Builds an axis title that reflects the units and family of the selected channels. */
     static String axisTitle(List<String> channels) {
         List<String> selectedChannels = channels == null ? List.of() : channels.stream()
                 .filter(channel -> channel != null && !channel.isBlank())
@@ -112,6 +115,7 @@ final class ChartChannelMetadata {
         return "Sensor value [" + unit + "]";
     }
 
+    /** Returns the expected unit for a recognized channel, or {@code null} if unknown. */
     static String unit(String channelName) {
         if (channelName == null || channelName.isBlank()) {
             return null;

@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/** Discovers serial port names exposed by Windows; it does not identify connected devices. */
 public final class PortDetector {
 
     private static final Pattern COM_PORT_PATTERN = Pattern.compile("\\bCOM\\d+\\b", Pattern.CASE_INSENSITIVE);
@@ -19,6 +20,11 @@ public final class PortDetector {
     private PortDetector() {
     }
 
+    /**
+     * Returns available COM port names in numeric order, or an empty list when discovery fails.
+     *
+     * <p>Discovery queries Windows port listings without opening or probing the ports.</p>
+     */
     public static List<String> detectPorts() {
         if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
             return List.of();
@@ -35,6 +41,7 @@ public final class PortDetector {
                 .toList();
     }
 
+    /** Extracts, normalizes, and de-duplicates COM names from command output. */
     static List<String> parsePorts(String commandOutput) {
         if (commandOutput == null || commandOutput.isBlank()) {
             return List.of();

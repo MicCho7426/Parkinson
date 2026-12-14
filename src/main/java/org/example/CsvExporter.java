@@ -11,15 +11,18 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+/** Serializes sensor snapshots as UTF-8 CSV, including channels discovered at runtime. */
 public final class CsvExporter {
 
     private CsvExporter() {
     }
 
+    /** Writes the supplied snapshots to the target file, replacing its contents if it exists. */
     public static void export(Path filePath, List<SensorSnapshot> snapshots) throws IOException {
         Files.writeString(filePath, toCsv(snapshots), StandardCharsets.UTF_8);
     }
 
+    /** Builds a CSV document with a shared set of columns for every channel in the input. */
     static String toCsv(List<SensorSnapshot> snapshots) {
         List<SensorSnapshot> safeSnapshots = snapshots == null ? List.of() : List.copyOf(snapshots);
         Set<String> dynamicChannels = safeSnapshots.stream()
