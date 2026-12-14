@@ -2,14 +2,17 @@
 
 A lightweight desktop application for working with `Shimmer3` over Bluetooth SPP / COM port on Windows. The project has been upgraded from a one-off console test into a small desktop monitor with:
 
-- a connection panel with automatic COM port detection,
+- a connection panel with Windows COM port listing,
 - a dedicated **Test connection** action that does not start streaming,
 - live status updates for initialization and streaming,
+- selectable sampling rates from 10.24 Hz to 1024 Hz (256 Hz by default),
 - configurable charts where you can choose which detected channels are displayed,
 - threshold-based alerts for key metrics,
 - a detected channel list from `ObjectCluster`,
 - a session log,
 - CSV export of recorded session data,
+- a patient measurement workflow for four standing conditions, with timed capture and trial-based file naming,
+- a list of saved measurements in the selected patient folder,
 - a short Bluetooth connection guide.
 
 ## Requirements
@@ -40,34 +43,40 @@ gpr.key=your_read_packages_pat
 ## Run the application
 
 ```powershell
-Set-Location "C:\Users\miszk\IdeaProjects\ShimmerTest"
-$env:GITHUB_ACTOR = [System.Environment]::GetEnvironmentVariable("GITHUB_ACTOR", "User")
-$env:GITHUB_TOKEN = [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "User")
 .\gradlew.bat run
 ```
+
+Run the command from the project directory. Configure GitHub Packages credentials first if the Shimmer libraries are not already cached; see [GitHub Packages authentication](#github-packages-authentication).
 
 ## Run tests
 
 ```powershell
-Set-Location "C:\Users\miszk\IdeaProjects\ShimmerTest"
-$env:GITHUB_ACTOR = [System.Environment]::GetEnvironmentVariable("GITHUB_ACTOR", "User")
-$env:GITHUB_TOKEN = [System.Environment]::GetEnvironmentVariable("GITHUB_TOKEN", "User")
 .\gradlew.bat test
 ```
 
+Run the command from the project directory. The same GitHub Packages credentials may be required to resolve dependencies.
+
 ## Main desktop features
 
-### Automatic COM port detection
+### COM port listing
 
-The app can query Windows for available COM ports and populate the port selector automatically. You can still type the port manually if the device is not detected.
+The app queries Windows for available COM port names and populates the selector. **Refresh ports** only refreshes this list: it does not open ports, identify which one belongs to a Shimmer, or check whether sensor channels are being received. You can also enter a COM port manually.
 
 ### Test connection (without streaming)
 
 The **Test connection** button opens the COM port, waits for `FULLY_INITIALIZED`, reports the result, and disconnects without starting the data stream.
 
+### Sampling rate and sensor channels
+
+Choose one of `10.24`, `51.2`, `128`, `256`, `512`, or `1024 Hz` before streaming. The default is `256 Hz`; the selection is shared by the dashboard and patient measurement window. When streaming starts, the app requests the accelerometer and gyroscope and applies the selected rate. The channel list reflects names observed in incoming packets, so an active streaming state alone does not confirm that accelerometer or gyroscope values are present.
+
 ### Configurable charts
 
 Each chart has three configurable lines. Once channels are discovered, you can choose which channel is shown on each line.
+
+### Patient measurements
+
+Open **Take measurements** to save individual recordings in patient-specific folders. The workflow supports four conditions: firm or foam surface, each with eyes opened or closed. The default capture duration is 60 seconds. A custom file-name base, trial number, and selected condition are combined into the CSV name; an additional numeric suffix is used if that name already exists. The window also lists saved measurements in the selected patient folder and provides actions to refresh the list or open the folder.
 
 ### CSV export
 
@@ -112,9 +121,14 @@ Recommended order of actions:
 - `ShimmerDesktopApp` — application UI
 - `ShimmerController` — Shimmer lifecycle and callback handling
 - `SensorSnapshot` — current sample model plus all discovered channel values
+- `MeasurementWindow` — patient measurement UI and saved-file browser
+- `MeasurementCapture` — duration-bound packet capture and timestamp rebasing
+- `MeasurementCondition` — supported surface and eye-state combinations
+- `MeasurementFileNaming` — safe trial- and condition-based CSV naming
 - `ThresholdConfig` — thresholds and alert logic
 - `PortDetector` — COM port detection on Windows
 - `CsvExporter` — CSV export for recorded session data
+- `ChartChannelMetadata` — chart labels, channel families, and units
 
 ## Practical notes
 
@@ -122,3 +136,4 @@ Recommended order of actions:
 - Channel names are detected dynamically because they may vary across firmware and configuration profiles.
 - Charts are refreshed at a limited rate to keep the UI responsive.
 - CSV export uses the full recorded session buffer, while the charts display a throttled live view.
+- The full-session snapshot buffer is retained in memory until the next connection session; long recordings can therefore increase memory use.

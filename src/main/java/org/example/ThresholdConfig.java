@@ -3,6 +3,7 @@ package org.example;
 import java.util.ArrayList;
 import java.util.List;
 
+/** Thresholds used to evaluate sensor, battery, reception, and effective-rate values. */
 public record ThresholdConfig(
         double maxAccelMagnitude,
         double maxGyroMagnitude,
@@ -15,6 +16,7 @@ public record ThresholdConfig(
         return new ThresholdConfig(15.0, 250.0, 20.0, 95.0, 100.0);
     }
 
+    /** Returns human-readable alerts, or a single all-clear message when no threshold is crossed. */
     public List<String> evaluate(SensorSnapshot snapshot) {
         List<String> warnings = new ArrayList<>();
 

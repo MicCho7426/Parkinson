@@ -39,4 +39,3 @@ class CsvExporterTest {
         assertTrue(csv.contains("\"Accel_WR_X;Gyro_X\""));
     }
 }
-

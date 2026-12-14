@@ -6,7 +6,7 @@ import com.shimmerresearch.driver.CallbackObject;
 import com.shimmerresearch.driver.FormatCluster;
 import com.shimmerresearch.driver.ObjectCluster;
 import com.shimmerresearch.driver.ShimmerMsg;
-import com.shimmerresearch.exceptions.ShimmerException;
+import com.shimmerresearch.driver.ShimmerObject;
 import com.shimmerresearch.pcDriver.ShimmerPC;
 
 import java.util.ArrayList;
@@ -19,25 +19,33 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.DoubleConsumer;
 
+/** Coordinates Shimmer connection, sensor configuration, streaming, and packet delivery. */
 public final class ShimmerController {
 
     private static final long INIT_TIMEOUT_SECONDS = 30;
     private static final long UI_DISPATCH_INTERVAL_NANOS = 50_000_000L;
     private static final String[] FORMAT_PRIORITY = {"CAL", "UNCAL", "RAW"};
+    public static final List<Double> SUPPORTED_SAMPLING_RATES_HZ = List.of(10.24, 51.2, 128.0, 256.0, 512.0, 1024.0);
 
     private final Listener listener;
     private final ExecutorService executor;
     private final List<SensorSnapshot> recordedSnapshots = Collections.synchronizedList(new ArrayList<>());
+    private final List<PacketListener> packetListeners = new CopyOnWriteArrayList<>();
+    private final List<ConnectionListener> connectionListeners = new CopyOnWriteArrayList<>();
+    private final List<DoubleConsumer> samplingRateListeners = new CopyOnWriteArrayList<>();
 
     private volatile ShimmerPC shimmer;
     private volatile DataReceiver receiver;
     private volatile ConnectionStatus connectionStatus = ConnectionStatus.DISCONNECTED;
+    private volatile double samplingRateHz = 256.0;
 
     private volatile CountDownLatch initLatch;
     private final AtomicBoolean initSuccess = new AtomicBoolean(false);
@@ -48,32 +56,107 @@ public final class ShimmerController {
         this.executor = Executors.newSingleThreadExecutor(new NamedThreadFactory());
     }
 
+    /**
+     * Schedules a connection attempt; completion is reported through the registered listeners.
+     *
+     * @param comPort Windows COM port to open
+     * @param deviceName device label used by the Shimmer library
+     */
     public void connect(String comPort, String deviceName) {
         executor.submit(() -> doConnect(comPort, deviceName, false));
     }
 
+    /** Tests connection and initialization without starting a data stream. */
     public void testConnection(String comPort, String deviceName) {
         executor.submit(() -> doConnect(comPort, deviceName, true));
     }
 
+    /** Schedules streaming with the selected rate and the accelerometer and gyroscope enabled. */
     public void startStreaming() {
         executor.submit(this::doStartStreaming);
     }
 
+    /** Schedules a streaming stop; the device connection remains open. */
     public void stopStreaming() {
         executor.submit(this::doStopStreaming);
     }
 
+    /** Schedules device disconnection on the controller's worker thread. */
     public void disconnect() {
         executor.submit(this::doDisconnect);
     }
 
+    /** Returns an immutable copy of all snapshots recorded in the current connection session. */
     public List<SensorSnapshot> getRecordedSnapshots() {
         synchronized (recordedSnapshots) {
             return List.copyOf(recordedSnapshots);
         }
     }
 
+    public void addPacketListener(PacketListener packetListener) {
+        if (packetListener != null) {
+            packetListeners.add(packetListener);
+        }
+    }
+
+    public void removePacketListener(PacketListener packetListener) {
+        if (packetListener != null) {
+            packetListeners.remove(packetListener);
+        }
+    }
+
+    public ConnectionStatus currentConnectionStatus() {
+        return connectionStatus;
+    }
+
+    public double samplingRateHz() {
+        return samplingRateHz;
+    }
+
+    /**
+     * Selects the sampling rate to apply when streaming starts.
+     *
+     * @param samplingRateHz one of {@link #SUPPORTED_SAMPLING_RATES_HZ}
+     * @throws IllegalArgumentException if the rate is not supported
+     */
+    public void setSamplingRateHz(double samplingRateHz) {
+        if (!SUPPORTED_SAMPLING_RATES_HZ.contains(samplingRateHz)) {
+            throw new IllegalArgumentException("Unsupported sampling rate: " + samplingRateHz);
+        }
+        if (Double.compare(this.samplingRateHz, samplingRateHz) == 0) {
+            return;
+        }
+        this.samplingRateHz = samplingRateHz;
+        for (DoubleConsumer samplingRateListener : samplingRateListeners) {
+            samplingRateListener.accept(samplingRateHz);
+        }
+    }
+
+    public void addSamplingRateListener(DoubleConsumer samplingRateListener) {
+        if (samplingRateListener != null) {
+            samplingRateListeners.add(samplingRateListener);
+        }
+    }
+
+    public void removeSamplingRateListener(DoubleConsumer samplingRateListener) {
+        if (samplingRateListener != null) {
+            samplingRateListeners.remove(samplingRateListener);
+        }
+    }
+
+    public void addConnectionListener(ConnectionListener connectionListener) {
+        if (connectionListener != null) {
+            connectionListeners.add(connectionListener);
+        }
+    }
+
+    public void removeConnectionListener(ConnectionListener connectionListener) {
+        if (connectionListener != null) {
+            connectionListeners.remove(connectionListener);
+        }
+    }
+
+    /** Disconnects the device and shuts down the controller's worker thread. */
     public void shutdown() {
         try {
             doDisconnect();
@@ -156,9 +239,14 @@ public final class ShimmerController {
             return;
         }
         try {
+            double requestedSamplingRate = samplingRateHz;
+            shimmer.writeEnabledSensors(ShimmerObject.SENSOR_ACCEL | ShimmerObject.SENSOR_GYRO);
+            publishLog("Enabled accelerometer and gyroscope channels.");
+            shimmer.writeShimmerAndSensorsSamplingRate(requestedSamplingRate);
+            publishLog(String.format(Locale.ROOT, "Configured sampling rate: %.2f Hz.", requestedSamplingRate));
             publishLog("Starting streaming...");
             shimmer.startStreaming();
-        } catch (ShimmerException e) {
+        } catch (Exception e) {
             publishStatus(ConnectionStatus.ERROR, "Could not start streaming: " + e.getMessage());
         }
     }
@@ -224,6 +312,9 @@ public final class ShimmerController {
     private void publishStatus(ConnectionStatus status, String message) {
         connectionStatus = status;
         listener.onConnectionStateChanged(status, message);
+        for (ConnectionListener connectionListener : connectionListeners) {
+            connectionListener.onConnectionStatus(status, message);
+        }
     }
 
     private void publishLog(String message) {
@@ -238,6 +329,7 @@ public final class ShimmerController {
         ERROR
     }
 
+    /** Receives controller updates intended for the main application UI. */
     public interface Listener {
         void onConnectionStateChanged(ConnectionStatus status, String message);
 
@@ -248,6 +340,18 @@ public final class ShimmerController {
         void onLogMessage(String message);
 
         void onSessionReset();
+    }
+
+    /** Receives every parsed packet, before dashboard display throttling is applied. */
+    @FunctionalInterface
+    public interface PacketListener {
+        void onPacket(SensorSnapshot snapshot);
+    }
+
+    /** Receives connection-state changes independently of the primary UI listener. */
+    @FunctionalInterface
+    public interface ConnectionListener {
+        void onConnectionStatus(ConnectionStatus status, String message);
     }
 
     private final class DataReceiver extends BasicProcessWithCallBack {
@@ -325,6 +429,9 @@ public final class ShimmerController {
 
             SensorSnapshot snapshot = createSnapshot(cluster, packetCount, availableChannels);
             recordedSnapshots.add(snapshot);
+            for (PacketListener packetListener : packetListeners) {
+                packetListener.onPacket(snapshot);
+            }
 
             long now = System.nanoTime();
             if (now - lastUiDispatchNanos >= UI_DISPATCH_INTERVAL_NANOS) {
@@ -385,7 +492,7 @@ public final class ShimmerController {
 
         private double toRelativeSeconds(Double timestampMs) {
             if (timestampMs == null) {
-                return packetCount <= 1 ? 0.0 : packetCount / 128.0;
+                return Math.max(0L, packetCount - 1L) / samplingRateHz;
             }
             if (firstTimestampMs == null) {
                 firstTimestampMs = timestampMs;
